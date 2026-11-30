@@ -383,6 +383,37 @@ def _tiktok_upload(job_id: str, n: int, account: str) -> None:
         "3. Posten (Entwurf verfällt nach ca. 24 h)"), msg)
 
 
+@app.post("/tiktok/upload", dependencies=[Depends(auth)])
+def tiktok_upload(file: UploadFile = File(...), account: str = Form("default")):
+    """Beliebiges Video (z. B. aus der Infrastruktur-Pipeline) als Entwurf in die TikTok-Inbox laden.
+    Antwortet erst, wenn TikTok den Entwurf zugestellt hat (max. ca. 3 Min.)."""
+    if not tiktok.enabled():
+        return {"ok": False, "error": "TikTok-App nicht eingerichtet (TIKTOK_CLIENT_KEY/SECRET)."}
+    acc = re.sub(r"[^a-z0-9_-]", "", (account or "default").lower()) or "default"
+    if not tiktok.connected(acc):
+        return {"ok": False, "error": f"TikTok-Konto „{acc}“ nicht verbunden – schick /tiktok {acc} an den Clip-Bot."}
+    tmp = config.DATA_DIR / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    path = tmp / f"upload_{int(time.time())}_{acc}.mp4"
+    try:
+        with open(path, "wb") as f:
+            while chunk := file.file.read(1 << 20):
+                f.write(chunk)
+        res = tiktok.upload_draft(path, acc)
+        if res["ok"]:
+            st = tiktok.wait_for_inbox(res["publish_id"], acc)
+            if st.get("status") == "FAILED" or not st.get("ok", True):
+                res = {"ok": False, "publish_id": res["publish_id"],
+                       "error": st.get("fail_reason") or st.get("error") or "FAILED"}
+            else:
+                res["status"] = st.get("status", "")
+        return res | {"account": acc}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:500], "account": acc}
+    finally:
+        path.unlink(missing_ok=True)
+
+
 _LEGAL_STYLE = ("<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;"
                 "line-height:1.55;color:#222}h1{font-size:1.6em}h2{font-size:1.15em;margin-top:1.6em}</style>")
 
