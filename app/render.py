@@ -1,4 +1,4 @@
-"""Schnittregeln + Rendering (9:16, Hook-Text, Untertitel, Logo)."""
+"""Schnittregeln + Rendering (9:16, Hook-Text, Untertitel, Logo, Facecam-Split)."""
 import bisect
 import subprocess
 from pathlib import Path
@@ -6,6 +6,8 @@ from pathlib import Path
 from . import config
 
 W, H = 1080, 1920
+CAM_H = 640              # Split-Layout: oberes Drittel Facecam, Rest Gameplay
+GAME_H = H - CAM_H
 
 
 # ---------------------------------------------------------------- Schnittregeln
@@ -136,7 +138,7 @@ def _group(words: list[dict], max_words=3, max_span=1.4, max_gap=0.6) -> list[li
 
 
 def build_ass(path: Path, hook: str, words: list[dict], total: float, end_text: str = "",
-              hero_dur: float = 0.0) -> Path:
+              hero_dur: float = 0.0, split: bool = False) -> Path:
     # Hook bleibt mindestens bis 2,5 s nach dem Opener stehen
     hook_end = total if config.HOOK_SECONDS <= 0 else min(total, max(config.HOOK_SECONDS, hero_dur + 2.5))
     end_dur = config.END_TEXT_SECONDS if end_text else 0
@@ -148,7 +150,9 @@ def build_ass(path: Path, hook: str, words: list[dict], total: float, end_text: 
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: Hook,Anton,132,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,1,0,1,8,3,8,60,60,300,1",
+        # Im Split-Layout steht der Hook direkt unter der Facecam statt über dem Gesicht
+        f"Style: Hook,Anton,132,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,1,0,1,8,3,8,60,60,"
+        f"{CAM_H + 40 if split else 300},1",
         "Style: Sub,Archivo Black,66,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,6,2,2,80,80,520,1",
         "Style: End,Anton,104,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,1,0,1,7,3,8,70,70,330,1",
         "", "[Events]",
@@ -183,7 +187,29 @@ def build_ass(path: Path, hook: str, words: list[dict], total: float, end_text: 
 
 
 # ---------------------------------------------------------------- ffmpeg
-def _layout_filter(layout: str) -> str:
+def _game_box(src_w: int, src_h: int, cam: dict) -> dict:
+    """Gameplay-Ausschnitt (volle Höhe, Seitenverhältnis 1080:1280), leicht weg von der Cam geschoben."""
+    gw = min(int(src_h * W / GAME_H), src_w) // 2 * 2
+    gx = (src_w - gw) // 2
+    cam_cx = cam["x"] + cam["w"] / 2
+    shift = int(src_w * 0.08)
+    if cam_cx < src_w * 0.35:
+        gx = min(gx + shift, src_w - gw)
+    elif cam_cx > src_w * 0.65:
+        gx = max(gx - shift, 0)
+    return {"x": gx, "y": 0, "w": gw, "h": src_h // 2 * 2}
+
+
+def _layout_filter(layout: str, cam_box: dict | None = None, src_w: int = 1920, src_h: int = 1080) -> str:
+    if layout == "split" and cam_box:
+        c = {k: int(v) for k, v in cam_box.items()}
+        cw, ch = c["w"] // 2 * 2, c["h"] // 2 * 2
+        g = _game_box(src_w, src_h, c)
+        return (f"[vc]split=2[c][g];"
+                f"[c]crop={cw}:{ch}:{c['x']}:{c['y']},scale={W}:{CAM_H},setsar=1[cam];"
+                f"[g]crop={g['w']}:{g['h']}:{g['x']}:{g['y']},scale={W}:{GAME_H},setsar=1[game];"
+                f"[cam][game]vstack=inputs=2,"
+                f"drawbox=x=0:y={CAM_H - 2}:w={W}:h=4:color=white@0.9:t=fill,setsar=1[v1]")
     if layout == "crop":
         return f"[vc]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[v1]"
     if layout == "fit":
@@ -198,7 +224,7 @@ def _layout_filter(layout: str) -> str:
 
 
 def render(src: Path, plan: dict, ass: Path, out: Path, layout: str, has_audio: bool, crf: int | None = None,
-           src_w: int = 1920, src_h: int = 1080) -> Path:
+           src_w: int = 1920, src_h: int = 1080, cam_box: dict | None = None) -> Path:
     segs = plan["segments"]
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
     for s in segs:
@@ -232,7 +258,7 @@ def render(src: Path, plan: dict, ass: Path, out: Path, layout: str, has_audio: 
                      f"afade=t=in:d=0.03,afade=t=out:st={max(0, d - 0.06):.3f}:d=0.06[a{i}]")
     concat_in = "".join(f"[v{i}][a{i}]" for i in range(n))
     parts.append(f"{concat_in}concat=n={n}:v=1:a=1[vc][ac]")
-    parts.append(_layout_filter(layout))
+    parts.append(_layout_filter(layout, cam_box, src_w, src_h))
     ass_path = str(ass).replace("\\", "/").replace(":", "\\:")
     fonts = str(config.FONTS_DIR).replace(":", "\\:")
     parts.append(f"[v1]ass='{ass_path}':fontsdir='{fonts}'[v2]")
@@ -252,5 +278,23 @@ def render(src: Path, plan: dict, ass: Path, out: Path, layout: str, has_audio: 
         raise RuntimeError("Rendern fehlgeschlagen: " + proc.stderr[-1200:])
     # Telegram-Bots dürfen max. 50 MB senden
     if out.stat().st_size > 48 * 1024 * 1024 and (crf or config.CRF) < 30:
-        return render(src, plan, ass, out, layout, has_audio, crf=(crf or config.CRF) + 4, src_w=src_w, src_h=src_h)
+        return render(src, plan, ass, out, layout, has_audio, crf=(crf or config.CRF) + 4, src_w=src_w, src_h=src_h,
+                      cam_box=cam_box)
     return out
+
+# ---------------------------------------------------------------- Facecam
+def choose_layout(src: Path, plan: dict, default_layout: str, channel: str | None = None,
+                  preview: Path | None = None) -> tuple[str, dict | None, dict]:
+    """Prüft den Body-Abschnitt des Clips auf eine feste Facecam.
+    Gibt (layout, cam_box, info) zurück: mit Cam → ("split", box, …), sonst (default_layout, None, …).
+    Fehler bei der Erkennung brechen den Clip nie ab – dann bleibt das bisherige Layout."""
+    body = next((s for s in plan["segments"] if s.get("kind") == "body"), plan["segments"][-1])
+    try:
+        from .facecam_layout import find_facecam
+        info = find_facecam(src, body["start"], body["end"], channel=channel,
+                            preview=str(preview) if preview else None)
+    except Exception as e:  # noqa: BLE001
+        return default_layout, None, {"mode": "error", "reason": str(e)}
+    if info.get("mode") == "split" and info.get("box"):
+        return "split", info["box"], info
+    return default_layout, None, info

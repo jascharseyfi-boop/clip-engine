@@ -77,6 +77,11 @@ def _caption(i: int, c: dict) -> str:
         f"⏱ {c['plan']['duration']:.0f}s · Quelle {body['start']:.1f}–{body['end']:.1f}s · Ende: {c['plan']['end_reason']}"
         + (f" · Opener S{c['plan']['hero_scene']}" if c['plan'].get('hero_scene') is not None else ""),
         f"Score {c.get('score', '?')}/10 – {e(c.get('reason', ''))}",
+    ]
+    fc = c.get("facecam")
+    if fc:
+        lines.append(f"🎥 Layout: {e(fc.get('layout', ''))} – {e(fc.get('reason', ''))}")
+    lines += [
         "",
         e(c.get("description", "")),
         e(tags),
@@ -152,11 +157,17 @@ def process(job_id: str) -> None:
             words = render._map_words(transcript.get("words", []), c["plan"]["segments"])
             hero_dur = sum(sg["end"] - sg["start"] for sg in c["plan"]["segments"] if sg.get("kind") == "hero")
             end_text = c.get("end_text", "") if config.END_TEXT_SECONDS > 0 else ""
+            # Facecam prüfen (abschaltbar per Job-Parameter "facecam": false)
+            layout, cam_box = p["layout"], None
+            if p.get("facecam", True):
+                layout, cam_box, fc = render.choose_layout(src, c["plan"], p["layout"], channel=p.get("channel"))
+                c["facecam"] = {"layout": layout, "reason": fc.get("reason", ""), "box": cam_box}
+                _log(job_id, f"Clip {i + 1}: Layout {layout} ({fc.get('reason', '')})")
             ass = render.build_ass(work / f"clip_{i:02d}.ass", c.get("hook", ""), words, c["plan"]["duration"],
-                                   end_text=end_text, hero_dur=hero_dur)
+                                   end_text=end_text, hero_dur=hero_dur, split=(layout == "split"))
             out = work / f"clip_{i:02d}.mp4"
-            render.render(src, c["plan"], ass, out, p["layout"], info["has_audio"],
-                          src_w=info["width"], src_h=info["height"])
+            render.render(src, c["plan"], ass, out, layout, info["has_audio"],
+                          src_w=info["width"], src_h=info["height"], cam_box=cam_box)
             c.update({"n": i, "file": out.name, "public_token": secrets.token_urlsafe(18).replace("-", "").replace("_", ""),
                       "size_mb": round(out.stat().st_size / 1e6, 1), "status": "review"})
             out_clips.append(c)

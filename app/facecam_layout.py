@@ -88,40 +88,45 @@ def even(v):
 
 
 # ---------------------------------------------------------------- detect
-def detect(args):
-    cap = cv2.VideoCapture(args.input)
+def find_facecam(path, start=None, end=None, channel=None, preview=None):
+    """Sucht eine feste Facecam im Zeitfenster [start, end] (Sekunden) des Videos.
+    Ohne start/end wird das ganze Video geprüft. Gibt ein dict zurück:
+    mode ("split"|"blur"), box ({x,y,w,h} oder None), reason, source, width, height."""
+    cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
-        sys.exit(f"Kann Video nicht öffnen: {args.input}")
+        raise RuntimeError(f"Kann Video nicht öffnen: {path}")
     fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+    f0 = int(start * fps) if start is not None else 0
+    f1 = min(int(end * fps), total) if end is not None else total
+    span = max(f1 - f0, 1)
 
-    result = {"width": fw, "height": fh, "channel": args.channel}
+    result = {"width": fw, "height": fh, "channel": channel}
 
     # 1) Preset für diesen Streamer vorhanden? Dann keine Erkennung.
     presets = load_presets()
-    if args.channel and args.channel in presets:
-        cam = presets[args.channel]
-        result.update(mode="split", source="preset", box=cam)
-        frame = grab(cap, total // 2)
-        write_preview(frame, cam, args.preview)
-        result["preview"] = args.preview
-        print(json.dumps(result))
-        return
+    if channel and channel in presets:
+        cam = presets[channel]
+        result.update(mode="split", source="preset", reason="Preset", box=cam)
+        if preview:
+            write_preview(grab(cap, f0 + span // 2), cam, preview)
+        cap.release()
+        return result
 
     # 2) Gesichter in Stichproben-Frames suchen
     cascade = cv2.CascadeClassifier(
         cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
     )
     if cascade.empty():
-        sys.exit('Haar-Cascade fehlt – bitte: pip install "opencv-python-headless<5"')
+        raise RuntimeError('Haar-Cascade fehlt – bitte: pip install "opencv-python-headless<5"')
     faces, mid_frame = [], None
     for i in range(SAMPLES):
-        idx = int(total * (i + 0.5) / SAMPLES)
-        frame = grab(cap, idx)
+        frame = grab(cap, f0 + int(span * (i + 0.5) / SAMPLES))
         if frame is None:
             continue
-        if i == SAMPLES // 2:
+        if mid_frame is None or i == SAMPLES // 2:
             mid_frame = frame
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         found = cascade.detectMultiScale(
@@ -132,7 +137,7 @@ def detect(args):
             faces.append((x + w / 2, y + h / 2, w, h))
     cap.release()
     if mid_frame is None:
-        sys.exit("Keine Frames lesbar.")
+        raise RuntimeError("Keine Frames lesbar.")
 
     hit_rate = len(faces) / SAMPLES
     result["hit_rate"] = round(hit_rate, 2)
@@ -154,9 +159,18 @@ def detect(args):
             mode, reason = "split", "Facecam erkannt"
 
     result.update(mode=mode, source="auto", reason=reason, box=cam)
-    write_preview(mid_frame, cam, args.preview)
-    result["preview"] = args.preview
-    print(json.dumps(result))
+    if preview:
+        write_preview(mid_frame, cam, preview)
+    return result
+
+
+def detect(args):
+    try:
+        res = find_facecam(args.input, args.start, args.end, args.channel, args.preview)
+    except RuntimeError as e:
+        sys.exit(str(e))
+    res["preview"] = args.preview
+    print(json.dumps(res))
 
 
 def grab(cap, idx):
@@ -256,6 +270,8 @@ def main():
     d.add_argument("--input", required=True)
     d.add_argument("--channel", default=None, help="Streamer-Name für Presets")
     d.add_argument("--preview", default=None, help="Pfad für Vorschau-JPG")
+    d.add_argument("--start", type=float, default=None, help="Startzeit (s) des Clips")
+    d.add_argument("--end", type=float, default=None, help="Endzeit (s) des Clips")
     d.set_defaults(func=detect)
 
     r = sub.add_parser("render")
