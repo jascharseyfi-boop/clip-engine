@@ -1,14 +1,15 @@
 """HTTP-API der Clip-Engine (nur im Docker-Netz erreichbar; /public/* über Caddy)."""
 import html
 import re
+import threading
 import time
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import config, pipeline, schedule, store, telegram, vizard
+from . import config, pipeline, schedule, store, telegram, tiktok, vizard
 from .setup import router as setup_router
 
 app = FastAPI(title="Clip-Engine", version="0.1", docs_url=None, redoc_url=None, openapi_url=None)
@@ -68,7 +69,8 @@ def _startup():
 @app.get("/health")
 def health():
     return {"ok": True, "claude": bool(config.ANTHROPIC_API_KEY), "telegram": telegram.enabled(),
-            "vizard": vizard.enabled(), "public_base": config.PUBLIC_BASE_URL}
+            "vizard": vizard.enabled(), "tiktok": tiktok.enabled(), "tiktok_accounts": tiktok.accounts(),
+            "public_base": config.PUBLIC_BASE_URL}
 
 
 @app.post("/jobs", dependencies=[Depends(auth)])
@@ -112,6 +114,20 @@ def telegram_message(m: TelegramIn):
     urls = URL_RE.findall(text)
     if text.lower() in ("/start", "/hilfe", "hilfe", "/help"):
         telegram.send_message(m.chat_id, HELP)
+        return {"ok": True}
+    if text.lower() == "/tiktok" or text.lower().startswith("/tiktok "):
+        if not tiktok.enabled():
+            telegram.send_message(m.chat_id, "TikTok-App ist noch nicht eingerichtet: TIKTOK_CLIENT_KEY und "
+                                             "TIKTOK_CLIENT_SECRET in .env bzw. auf der Setup-Seite eintragen.")
+            return {"ok": False}
+        parts = text.split()
+        account = re.sub(r"[^a-z0-9_-]", "", parts[1].lower()) if len(parts) > 1 else "default"
+        acc = tiktok.accounts()
+        lines = [f"• {html.escape(k)}: {html.escape(v['name'] or '?')}" for k, v in acc.items()] or ["• noch keins"]
+        telegram.send_message(m.chat_id, (
+            f"🎵 <b>TikTok verbinden</b> (Konto „{html.escape(account)}“)\n"
+            f"Link 15 Min. gültig – im Browser öffnen und mit dem richtigen TikTok-Account anmelden:\n"
+            f"{html.escape(tiktok.login_url(account))}\n\nVerbunden:\n" + "\n".join(lines)))
         return {"ok": True}
     if text.lower() in ("/status", "status"):
         jobs = store.list_jobs(5)
@@ -168,6 +184,7 @@ HELP = ("<b>Clip-Engine</b>\nSchick einen Link (YouTube, Drive, Dropbox, MP4). O
         "• <code>blur</code> / <code>crop</code> / <code>fit</code> – 9:16-Layout\n"
         "• <code>kampagne: Name</code>\n• <code>regeln: Pflicht-Hashtags, Erwähnungen …</code> (am Ende)\n"
         "/status – letzte Jobs\n/retry – letzten fehlgeschlagenen Job wiederholen\n"
+        "/tiktok – TikTok-Account verbinden (Upload als Entwurf)\n"
         "Videos ohne Link (Frame.io, Dateien-App): clips.…/setup/upload")
 
 
@@ -265,6 +282,20 @@ def clip_action(job_id: str, n: int, a: ActionIn):
             [{"text": "❌ Verwerfen", "callback_data": f"ce|no|{job_id}|{n}"}]]})
         return {"next": "none", "publish_at": when.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
+    if a.action == "tt" and tiktok.enabled():
+        st = c.get("tiktok", {}).get("status")
+        if st in ("uploading", "inbox"):
+            telegram.answer_callback(a.callback_query_id, "Schon an TikTok geschickt")
+            return {"next": "none"}
+        account = job["params"].get("tiktok_account") or "default"
+        if not tiktok.connected(account):
+            telegram.answer_callback(a.callback_query_id, "TikTok nicht verbunden – schick /tiktok")
+            return {"next": "none", "error": "tiktok not connected"}
+        store.update_clip(job_id, n, tiktok={"status": "uploading"})
+        telegram.answer_callback(a.callback_query_id, "Lade als Entwurf zu TikTok hoch …")
+        threading.Thread(target=_tiktok_upload, args=(job_id, n, account), daemon=True).start()
+        return {"next": "none", "tiktok": "uploading"}
+
     if a.action == "tt":
         if c.get("tiktok", {}).get("status") == "scheduled":
             telegram.answer_callback(a.callback_query_id, "Schon für TikTok geplant")
@@ -320,3 +351,119 @@ def clip_published(job_id: str, n: int, p: PublishedIn):
 def vizard_accounts():
     """Hilfsendpunkt: zeigt die Vizard-Social-Accounts, um VIZARD_TIKTOK_ACCOUNT_ID zu finden."""
     return vizard.social_accounts()
+
+# ---------------------------------------------------------------- TikTok (eigene App, Entwurf in Inbox)
+def _tiktok_upload(job_id: str, n: int, account: str) -> None:
+    job = store.load(job_id)
+    c = job["clips"][n]
+    chat, msg = c.get("tg_chat_id"), c.get("tg_message_id")
+    try:
+        res = tiktok.upload_draft(store.job_dir(job_id) / c["file"], account)
+        if res["ok"]:
+            st = tiktok.wait_for_inbox(res["publish_id"], account)
+            if st.get("status") == "FAILED" or not st.get("ok", True):
+                res = {"ok": False, "error": st.get("fail_reason") or st.get("error") or "FAILED",
+                       "publish_id": res["publish_id"]}
+    except Exception as e:  # noqa: BLE001
+        res = {"ok": False, "error": str(e)}
+    if not res["ok"]:
+        store.update_clip(job_id, n, tiktok={"status": "failed", "error": str(res.get("error"))[:500]})
+        telegram.send_message(chat, f"⚠️ TikTok-Upload von Clip #{n + 1} fehlgeschlagen: "
+                                    f"{html.escape(str(res.get('error'))[:500])}", msg)
+        return
+    store.update_clip(job_id, n, tiktok={"status": "inbox", "publish_id": res["publish_id"],
+                                         "account": account, "uploaded": time.time()})
+    post = (c.get("description", "") + "\n\n" + " ".join(c.get("hashtags") or [])).strip()
+    e = html.escape
+    telegram.send_message(chat, (
+        f"🎵 <b>Clip #{n + 1} liegt als Entwurf in TikTok</b>\n\n"
+        f"<b>Text</b> (antippen = kopieren)\n<code>{e(post[:2000])}</code>\n\n"
+        "1. TikTok-App → Benachrichtigung bzw. Posteingang → Entwurf öffnen\n"
+        "2. Text einfügen, ggf. Sound/Cover wählen\n"
+        "3. Posten (Entwurf verfällt nach ca. 24 h)"), msg)
+
+
+_LEGAL_STYLE = ("<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;"
+                "line-height:1.55;color:#222}h1{font-size:1.6em}h2{font-size:1.15em;margin-top:1.6em}</style>")
+
+
+def _page(title: str, body: str) -> HTMLResponse:
+    return HTMLResponse(f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                        f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                        f"<title>{title}</title>{_LEGAL_STYLE}</head><body>{body}</body></html>")
+
+
+@app.get("/public/", response_class=HTMLResponse)
+def public_index():
+    return _page("Clip Engine", (
+        "<h1>Clip Engine</h1>"
+        "<p>Clip Engine is a private tool that edits the operator's own gaming clips into vertical short videos "
+        "and uploads them as drafts to the operator's own TikTok account. The operator reviews and publishes "
+        "every video manually in the TikTok app.</p>"
+        "<p><a href='/public/legal/terms'>Terms of Service</a> · <a href='/public/legal/privacy'>Privacy Policy</a></p>"
+        "<hr><p lang='de'>Clip Engine ist ein privates Werkzeug, das eigene Gaming-Clips in Hochformat-Videos schneidet "
+        "und als Entwurf in den eigenen TikTok-Account des Betreibers hochlädt. Veröffentlicht wird jedes Video "
+        "manuell in der TikTok-App.</p>"))
+
+
+@app.get("/public/legal/terms", response_class=HTMLResponse)
+def legal_terms():
+    return _page("Terms of Service – Clip Engine", (
+        "<h1>Terms of Service</h1><p>Last updated: 30 November 2026</p>"
+        "<h2>1. Service</h2><p>Clip Engine is a private, non-commercial tool operated by a single individual. "
+        "It creates short vertical videos from video material the operator is entitled to use and uploads them "
+        "as drafts to TikTok accounts owned by the operator.</p>"
+        "<h2>2. Who may use it</h2><p>Only the operator may use Clip Engine. There is no public sign-up. "
+        "Connecting a TikTok account is only possible via a time-limited link sent privately to the operator.</p>"
+        "<h2>3. TikTok</h2><p>Videos are sent to the TikTok inbox as drafts only. Nothing is published automatically; "
+        "the account owner completes and publishes each post in the TikTok app and is responsible for its content "
+        "and for compliance with TikTok's Terms of Service and Community Guidelines.</p>"
+        "<h2>4. No warranty</h2><p>The service is provided as is, without any warranty.</p>"
+        "<h2>5. Contact</h2><p>Questions: via the contact address listed in the TikTok developer app.</p>"
+        "<hr lang='de'><h2>Kurzfassung (Deutsch)</h2><p>Clip Engine ist ein privates Werkzeug eines Einzelnen. "
+        "Es lädt eigene Clips nur als Entwurf in eigene TikTok-Konten; veröffentlicht wird manuell in der App.</p>"))
+
+
+@app.get("/public/legal/privacy", response_class=HTMLResponse)
+def legal_privacy():
+    return _page("Privacy Policy – Clip Engine", (
+        "<h1>Privacy Policy</h1><p>Last updated: 30 November 2026</p>"
+        "<h2>What is processed</h2><p>When the operator connects a TikTok account, Clip Engine receives from TikTok "
+        "an access token, a refresh token, the account's open ID and display name. These are used only to upload "
+        "videos as drafts to that same account.</p>"
+        "<h2>Storage</h2><p>Tokens are stored on the operator's own server (Hetzner, Germany) and are never shared "
+        "with third parties. Rendered clips are deleted automatically after a few days.</p>"
+        "<h2>No third-party data</h2><p>Clip Engine does not collect data about TikTok viewers or other users, uses "
+        "no tracking and no advertising.</p>"
+        "<h2>Deletion</h2><p>Access can be revoked at any time in the TikTok app (Settings → Security → "
+        "Apps and services); the stored tokens are then deleted by the operator on request or expire.</p>"
+        "<hr lang='de'><h2>Kurzfassung (Deutsch)</h2><p>Gespeichert werden nur die TikTok-Zugangsdaten des eigenen "
+        "Kontos auf dem eigenen Server in Deutschland, ausschließlich für den Entwurfs-Upload. Keine Weitergabe, "
+        "kein Tracking.</p>"))
+
+
+@app.get("/public/tiktok/callback", response_class=HTMLResponse)
+def tiktok_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
+    if error or not code:
+        msg = html.escape(error_description or error or "kein Code erhalten")
+        return _page("TikTok", f"<h1>❌ Verbindung abgebrochen</h1><p>{msg}</p>")
+    res = tiktok.exchange_code(code, state)
+    if not res["ok"]:
+        return _page("TikTok", f"<h1>❌ Fehler</h1><p>{html.escape(res['error'])}</p>")
+    chat = str(config.TELEGRAM_CHAT_ID).split(",")[0].strip()
+    if telegram.enabled() and chat:
+        telegram.send_message(chat, f"✅ TikTok verbunden: <b>{html.escape(res['name'] or '?')}</b> "
+                                    f"(Konto „{html.escape(res['account'])}“)")
+    return _page("TikTok", f"<h1>✅ TikTok verbunden</h1><p>{html.escape(res['name'] or '')}</p>"
+                           "<p>Du kannst dieses Fenster schließen.</p>")
+
+
+@app.get("/public/{name}.txt", response_class=PlainTextResponse)
+def public_verify(name: str):
+    """TikTok-URL-Verifizierung: Signaturdatei aus DATA_DIR/verify/ ausliefern."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
+        raise HTTPException(404)
+    f = config.VERIFY_DIR / f"{name}.txt"
+    if not f.exists():
+        raise HTTPException(404)
+    return PlainTextResponse(f.read_text().strip())

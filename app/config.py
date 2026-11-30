@@ -13,7 +13,8 @@ if SETTINGS_FILE.exists():
         pass
 
 SETUP_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "VIZARD_API_KEY",
-              "VIZARD_TIKTOK_ACCOUNT_ID", "CLAUDE_MODEL", "SLOTS_YOUTUBE", "SLOTS_TIKTOK"]
+              "VIZARD_TIKTOK_ACCOUNT_ID", "CLAUDE_MODEL", "SLOTS_YOUTUBE", "SLOTS_TIKTOK",
+              "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET"]
 
 
 def _env(name, default=None, cast=str):
@@ -28,6 +29,7 @@ def _env(name, default=None, cast=str):
 DATA_DIR = Path(_env("DATA_DIR", "/data"))
 JOBS_DIR = DATA_DIR / "jobs"
 ASSETS_DIR = DATA_DIR / "assets"          # logo.png hier ablegen
+VERIFY_DIR = DATA_DIR / "verify"          # TikTok-Signaturdateien (tiktok….txt) hier ablegen
 FONTS_DIR = Path(_env("FONTS_DIR", str(Path(__file__).resolve().parent.parent / "fonts")))
 
 API_KEY = _env("CLIP_ENGINE_API_KEY", "")          # Pflicht für alle Endpunkte außer /public und /health
@@ -70,12 +72,16 @@ TIMEZONE = _env("TIMEZONE", "Europe/Berlin")
 SLOTS_YOUTUBE = _env("SLOTS_YOUTUBE", "01:00")
 SLOTS_TIKTOK = _env("SLOTS_TIKTOK", "18:00")
 
-# Vizard (TikTok-Posting)
+# Vizard (TikTok-Posting, Fallback wenn keine eigene TikTok-App eingerichtet ist)
 VIZARD_API_KEY = _env("VIZARD_API_KEY", "")
 VIZARD_TIKTOK_ACCOUNT_ID = _env("VIZARD_TIKTOK_ACCOUNT_ID", "")
+
+# TikTok Content Posting API (eigene App, Upload als Entwurf in die TikTok-Inbox)
+TIKTOK_CLIENT_KEY = _env("TIKTOK_CLIENT_KEY", "")
+TIKTOK_CLIENT_SECRET = _env("TIKTOK_CLIENT_SECRET", "")
 
 # Aufräumen
 KEEP_DAYS = _env("KEEP_DAYS", 7, int)
 
-for d in (JOBS_DIR, ASSETS_DIR):
+for d in (JOBS_DIR, ASSETS_DIR, VERIFY_DIR):
     d.mkdir(parents=True, exist_ok=True)
