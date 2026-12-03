@@ -78,6 +78,8 @@ def _caption(i: int, c: dict) -> str:
         + (f" · Opener S{c['plan']['hero_scene']}" if c['plan'].get('hero_scene') is not None else ""),
         f"Score {c.get('score', '?')}/10 – {e(c.get('reason', ''))}",
     ]
+    if c.get("brand"):
+        lines.append(f"🏷 Branding: {e(c['brand'])} (Wasserzeichen + Outro, {c.get('total_duration', '?')}s gesamt)")
     fc = c.get("facecam")
     if fc:
         lines.append(f"🎥 Layout: {e(fc.get('layout', ''))} – {e(fc.get('reason', ''))}")
@@ -151,6 +153,9 @@ def process(job_id: str) -> None:
             clips.append(c)
             if len(clips) >= p["n_clips"]:
                 break
+        brand = render.find_brand(p.get("brand", ""), p.get("campaign", ""))
+        if p.get("brand") and not brand:
+            _log(job_id, f"Brand-Ordner '{p['brand']}' fehlt – Clips ohne Branding")
         out_clips = []
         for i, c in enumerate(clips):
             _log(job_id, f"rendere Clip {i + 1}/{len(clips)}")
@@ -168,6 +173,11 @@ def process(job_id: str) -> None:
             out = work / f"clip_{i:02d}.mp4"
             render.render(src, c["plan"], ass, out, layout, info["has_audio"],
                           src_w=info["width"], src_h=info["height"], cam_box=cam_box)
+            if brand:
+                _log(job_id, f"Clip {i + 1}: Branding {brand.name}")
+                render.apply_brand(out, brand)
+                c["brand"] = brand.name
+                c["total_duration"] = round(analyze.probe(out)["duration"], 1)
             c.update({"n": i, "file": out.name, "public_token": secrets.token_urlsafe(18).replace("-", "").replace("_", ""),
                       "size_mb": round(out.stat().st_size / 1e6, 1), "status": "review"})
             out_clips.append(c)
@@ -182,7 +192,7 @@ def process(job_id: str) -> None:
                                         + (f" · Claude {usage.get('input_tokens', 0)}/{usage.get('output_tokens', 0)} Tokens" if usage else ""))
             for c in out_clips:
                 r = telegram.send_clip(chat, work / c["file"], _caption(c["n"], c), job_id, c["n"],
-                                       duration=c["plan"]["duration"])
+                                       duration=c.get("total_duration") or c["plan"]["duration"])
                 if r.get("ok"):
                     c["tg_message_id"] = r["result"]["message_id"]
                     c["tg_chat_id"] = chat

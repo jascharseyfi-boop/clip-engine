@@ -282,6 +282,72 @@ def render(src: Path, plan: dict, ass: Path, out: Path, layout: str, has_audio: 
                       cam_box=cam_box)
     return out
 
+# ---------------------------------------------------------------- Kampagnen-Branding
+def find_brand(name: str = "", campaign: str = "") -> Path | None:
+    """Brand-Ordner per Name, sonst wenn ein Ordnername im Kampagnennamen vorkommt (z. B. 'AutoFeed GTA 6')."""
+    if not config.BRANDS_DIR.exists():
+        return None
+    dirs = [d for d in config.BRANDS_DIR.iterdir() if d.is_dir()]
+    if name:
+        return next((d for d in dirs if d.name.lower() == name.lower()), None)
+    camp = (campaign or "").lower()
+    return next((d for d in dirs if d.name.lower() in camp), None) if camp else None
+
+
+def _has_audio(path: Path) -> bool:
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                          "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout
+    return bool(out.strip())
+
+
+def apply_brand(clip: Path, brand: Path) -> Path:
+    """Wasserzeichen über den ganzen Clip legen und das Outro unverändert (nur auf 1080x1920 skaliert) anhängen."""
+    wm, outro = brand / "watermark.png", brand / "outro.mp4"
+    if not wm.exists() and not outro.exists():
+        return clip
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(clip)]
+    parts, idx = [], 1
+    vout = "[0:v]"
+    if wm.exists():
+        cmd += ["-i", str(wm)]
+        parts.append(f"[{idx}:v]scale={config.BRAND_WM_WIDTH}:-1,format=rgba[wm]")
+        parts.append(f"[0:v][wm]overlay=(W-w)/2:{config.BRAND_WM_Y},fps=30,format=yuv420p,setsar=1[vb]")
+        vout = "[vb]"
+        idx += 1
+    else:
+        parts.append("[0:v]fps=30,format=yuv420p,setsar=1[vb]")
+        vout = "[vb]"
+    aout = "0:a"
+    if outro.exists():
+        o = idx
+        cmd += ["-i", str(outro)]
+        idx += 1
+        if _has_audio(outro):
+            oa = f"[{o}:a]"
+        else:
+            odur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                   str(outro)], capture_output=True, text=True).stdout.strip() or "5"
+            cmd += ["-f", "lavfi", "-t", odur, "-i", "anullsrc=r=48000:cl=stereo"]
+            oa = f"[{idx}:a]"
+            idx += 1
+        parts.append(f"[{o}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                     f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p,setsar=1[vo]")
+        parts.append("[0:a]aresample=48000,aformat=channel_layouts=stereo[a0]")
+        parts.append(f"{oa}aresample=48000,aformat=channel_layouts=stereo[ao]")
+        parts.append(f"{vout}[a0][vo][ao]concat=n=2:v=1:a=1[vf][af]")
+        vout, aout = "[vf]", "[af]"
+    tmp = clip.with_name(clip.stem + "_brand.mp4")
+    cmd += ["-filter_complex", ";".join(parts), "-map", vout, "-map", aout,
+            "-c:v", "libx264", "-preset", config.X264_PRESET, "-crf", str(config.CRF),
+            "-pix_fmt", "yuv420p", "-r", "30", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+            "-movflags", "+faststart", "-threads", "2", str(tmp)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if proc.returncode != 0:
+        raise RuntimeError("Branding fehlgeschlagen: " + proc.stderr[-1200:])
+    tmp.replace(clip)
+    return clip
+
+
 # ---------------------------------------------------------------- Facecam
 def choose_layout(src: Path, plan: dict, default_layout: str, channel: str | None = None,
                   preview: Path | None = None) -> tuple[str, dict | None, dict]:
