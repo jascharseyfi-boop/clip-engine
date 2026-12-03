@@ -63,6 +63,8 @@ Quellen: YouTube, Google Drive, Dropbox, direkte MP4-Links. Blockt YouTube die S
 
 **Logo:** PNG mit transparentem Hintergrund als `/opt/clip-engine/data/assets/logo.png` ablegen – wird oben rechts eingeblendet.
 
+**Kampagnen-Branding (z. B. AutoFeed):** pro Marke einen Ordner `/opt/clip-engine/data/assets/brands/<name>/` mit `watermark.png` (transparent) und/oder `outro.mp4` anlegen. Aktiv, wenn der Markenname in der Telegram-Nachricht steht (`… en 3 autofeed`) oder im Kampagnennamen vorkommt (`kampagne: AutoFeed GTA 6`). Das Wasserzeichen liegt mittig unter den Untertiteln (`BRAND_WM_WIDTH`, `BRAND_WM_Y`), das Outro wird unverändert angehängt (nur auf 1080×1920 skaliert).
+
 ## Schnittregeln (in `app/render.py`)
 
 1. Start auf einer Szenengrenze (±1,5 s um Claudes Vorschlag).

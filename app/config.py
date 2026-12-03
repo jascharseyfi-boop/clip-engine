@@ -63,6 +63,11 @@ X264_PRESET = _env("X264_PRESET", "veryfast")
 LOGO_FILE = _env("LOGO_FILE", "logo.png")          # in ASSETS_DIR
 LOGO_WIDTH = _env("LOGO_WIDTH", 170, int)
 
+# Kampagnen-Branding: pro Marke ein Ordner ASSETS_DIR/brands/<name>/ mit watermark.png und/oder outro.mp4
+BRANDS_DIR = ASSETS_DIR / "brands"
+BRAND_WM_WIDTH = _env("BRAND_WM_WIDTH", 620, int)  # Breite des Wasserzeichens in px (Clip ist 1080 breit)
+BRAND_WM_Y = _env("BRAND_WM_Y", 1440, int)         # Oberkante: unter den Untertiteln, über der TikTok-/Shorts-Leiste
+
 # Telegram (eigener Bot für die Clip-Engine)
 TELEGRAM_BOT_TOKEN = _env("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = _env("TELEGRAM_CHAT_ID", "")
@@ -83,5 +88,5 @@ TIKTOK_CLIENT_SECRET = _env("TIKTOK_CLIENT_SECRET", "")
 # Aufräumen
 KEEP_DAYS = _env("KEEP_DAYS", 7, int)
 
-for d in (JOBS_DIR, ASSETS_DIR, VERIFY_DIR):
+for d in (JOBS_DIR, ASSETS_DIR, VERIFY_DIR, BRANDS_DIR):
     d.mkdir(parents=True, exist_ok=True)

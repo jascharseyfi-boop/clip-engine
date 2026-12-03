@@ -30,6 +30,7 @@ class JobIn(BaseModel):
     layout: str | None = None
     campaign: str = ""
     rules: str = ""
+    brand: str = ""
     chat_id: str | None = None
     transcribe: bool = True
     no_claude: bool = False
@@ -47,6 +48,7 @@ def _params(d: dict) -> dict:
         "layout": d.get("layout") if d.get("layout") in ("blur", "crop", "fit") else config.LAYOUT,
         "campaign": d.get("campaign") or "",
         "rules": d.get("rules") or "",
+        "brand": re.sub(r"[^a-z0-9_-]", "", (d.get("brand") or "").lower()),
         "chat_id": d.get("chat_id") or config.TELEGRAM_CHAT_ID,
         "transcribe": d.get("transcribe", True),
         "no_claude": d.get("no_claude", False),
@@ -167,13 +169,16 @@ def telegram_message(m: TelegramIn):
             d["layout"] = tok
         elif tok in ("ohnetext", "notranscript"):
             d["transcribe"] = False
+        elif re.fullmatch(r"[a-z0-9_-]+", tok) and (config.BRANDS_DIR / tok).is_dir():
+            d["brand"] = tok
     params = _params(d)
     res = _create(params)
     telegram.send_message(
         m.chat_id,
         f"⏳ Job <code>{res['job_id']}</code> angenommen (Platz {res['queue_position']} in der Warteschlange)\n"
         f"{params['n_clips']} Clips · {params['lang'].upper()} · Layout {params['layout']}"
-        + (f"\nKampagne: {html.escape(params['campaign'])}" if params["campaign"] else ""),
+        + (f"\nKampagne: {html.escape(params['campaign'])}" if params["campaign"] else "")
+        + (f"\nBranding: {html.escape(params['brand'])}" if params["brand"] else ""),
         m.message_id)
     return {"ok": True, **res}
 
@@ -182,6 +187,7 @@ HELP = ("<b>Clip-Engine</b>\nSchick einen Link (YouTube, Drive, Dropbox, MP4). O
         "• <code>en</code> / <code>de</code> – Sprache für Hook, Titel, Beschreibung\n"
         "• Zahl – Anzahl Clips (Standard 3)\n"
         "• <code>blur</code> / <code>crop</code> / <code>fit</code> – 9:16-Layout\n"
+        "• Markenname (z. B. <code>autofeed</code>) – Wasserzeichen + Outro aus assets/brands/&lt;name&gt;/\n"
         "• <code>kampagne: Name</code>\n• <code>regeln: Pflicht-Hashtags, Erwähnungen …</code> (am Ende)\n"
         "/status – letzte Jobs\n/retry – letzten fehlgeschlagenen Job wiederholen\n"
         "/tiktok – TikTok-Account verbinden (Upload als Entwurf)\n"
